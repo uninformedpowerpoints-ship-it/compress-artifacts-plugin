@@ -32,7 +32,6 @@ import hudson.util.io.ArchiverFactory;
 
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,6 +40,9 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Map;
@@ -54,6 +56,7 @@ import javax.annotation.Nonnull;
 
 import jenkins.util.VirtualFile;
 
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.springframework.web.util.UriUtils;
 
 final class ZipStorage extends VirtualFile {
@@ -72,19 +75,42 @@ final class ZipStorage extends VirtualFile {
         return new ZipStorage(archive, "");
     }
 
-    // TODO support updating entries
+    // The artifact manager serializes calls for a single build.
     static void archive(File archive, FilePath workspace, Launcher launcher, BuildListener listener, Map<String,String> artifacts) throws IOException, InterruptedException {
-        // Use temporary file for writing, rename when done
-        File tempArchive = new File(archive.getAbsolutePath() + ".writing.zip");
-
-        OutputStream os = new FileOutputStream(tempArchive);
+        Path destination = archive.toPath().toAbsolutePath();
+        Path incoming = Files.createTempFile(destination.getParent(), "archive-", ".writing.zip");
         try {
-            workspace.archive(new Utf8ZipFactory(), os, new FilePath.ExplicitlySpecifiedDirScanner(artifacts));
-        } finally {
-            os.close();
-        }
+            try (OutputStream out = Files.newOutputStream(incoming)) {
+                workspace.archive(new Utf8ZipFactory(), out, new FilePath.ExplicitlySpecifiedDirScanner(artifacts));
+            }
 
-        tempArchive.renameTo(archive);
+            if (Files.notExists(destination)) {
+                Files.move(incoming, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                return;
+            }
+
+            Path merged = Files.createTempFile(destination.getParent(), "archive-", ".writing.zip");
+            try {
+                mergeArchives(destination, incoming, merged);
+                Files.move(merged, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(merged);
+            }
+        } finally {
+            Files.deleteIfExists(incoming);
+        }
+    }
+
+    private static void mergeArchives(Path previous, Path incoming, Path merged) throws IOException {
+        // Keep the compressed data and ZIP entry metadata without decompressing old artifacts.
+        try (org.apache.commons.compress.archivers.zip.ZipFile oldZip =
+                     org.apache.commons.compress.archivers.zip.ZipFile.builder().setPath(previous).get();
+             org.apache.commons.compress.archivers.zip.ZipFile newZip =
+                     org.apache.commons.compress.archivers.zip.ZipFile.builder().setPath(incoming).get();
+             ZipArchiveOutputStream output = new ZipArchiveOutputStream(merged)) {
+            oldZip.copyRawEntries(output, entry -> newZip.getEntry(entry.getName()) == null);
+            newZip.copyRawEntries(output, entry -> true);
+        }
     }
 
     static boolean delete(File archive) throws IOException, InterruptedException {

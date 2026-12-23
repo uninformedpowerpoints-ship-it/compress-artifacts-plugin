@@ -46,11 +46,11 @@ final class CompressingArtifactManager extends ArtifactManager {
         this.build = build;
     }
 
-    @Override public void archive(FilePath workspace, Launcher launcher, BuildListener listener, Map<String,String> artifacts) throws IOException, InterruptedException {
+    @Override public synchronized void archive(FilePath workspace, Launcher launcher, BuildListener listener, Map<String,String> artifacts) throws IOException, InterruptedException {
         ZipStorage.archive(archive(), workspace, launcher, listener, artifacts);
     }
 
-    @Override public boolean delete() throws IOException, InterruptedException {
+    @Override public synchronized boolean delete() throws IOException, InterruptedException {
         return ZipStorage.delete(archive());
     }
 

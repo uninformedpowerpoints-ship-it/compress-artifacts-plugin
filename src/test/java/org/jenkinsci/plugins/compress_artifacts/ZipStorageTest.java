@@ -34,6 +34,8 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -70,6 +72,16 @@ public class ZipStorageTest {
         zs = ZipStorage.root(archive);
         content = tmp.newFolder();
         canonical = VirtualFile.forFile(content);
+    }
+
+    @Test public void failedUpdateLeavesExistingArchiveUntouched() throws Exception {
+        byte[] previous = "invalid ZIP".getBytes(StandardCharsets.UTF_8);
+        Files.write(archive.toPath(), previous);
+        FileUtils.writeStringToFile(new File(content, "new.txt"), "new");
+        assertThrows(IOException.class, () -> archive(Collections.singletonMap("new.txt", "new.txt")));
+        assertArrayEquals(previous, Files.readAllBytes(archive.toPath()));
+        String[] stagingFiles = archive.getParentFile().list((dir, name) -> name.endsWith(".writing.zip"));
+        assertEquals(0, stagingFiles.length);
     }
 
     @Test public void basics() throws Exception {

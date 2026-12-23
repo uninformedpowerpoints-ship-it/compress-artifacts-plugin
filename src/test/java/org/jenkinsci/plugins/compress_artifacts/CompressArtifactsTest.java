@@ -26,6 +26,7 @@ package org.jenkinsci.plugins.compress_artifacts;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.endsWith;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import hudson.EnvVars;
 import hudson.FilePath;
@@ -48,13 +49,26 @@ import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
+import java.util.zip.ZipFile;
 
+import jenkins.model.ArtifactManager;
 import jenkins.model.ArtifactManagerFactory;
 import jenkins.model.ArtifactManagerFactoryDescriptor;
 import jenkins.model.ArtifactManagerConfiguration;
 import jenkins.model.Jenkins;
 import jenkins.model.WorkspaceWriter;
 import jenkins.security.MasterToSlaveCallable;
+import jenkins.util.VirtualFile;
 
 import org.apache.commons.io.IOUtils;
 import org.hamcrest.Matchers;
@@ -92,6 +106,91 @@ public class CompressArtifactsTest {
         Run<FreeStyleProject, FreeStyleBuild>.Artifact artifact = artifacts.get(0);
         assertEquals("file.txt", artifact.getFileName());
         assertEquals(7, artifact.getFileSize());
+    }
+
+    @Test @Issue("JENKINS-47748")
+    public void archiveRepeatedly() throws Exception {
+        String second = "nested/k\u00e4ytt\u00f6.txt";
+        FreeStyleProject project = j.createFreeStyleProject();
+        project.getBuildersList().add(new TestBuilder() {
+            @Override public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener)
+                    throws IOException, InterruptedException {
+                FilePath workspace = build.getWorkspace();
+                workspace.child("first.txt").write("first", "UTF-8");
+                workspace.child(second).write("second", "UTF-8");
+                new ArtifactArchiver("first.txt").perform(build, workspace, launcher, listener);
+                new ArtifactArchiver("nested/**").perform(build, workspace, launcher, listener);
+
+                VirtualFile artifacts = build.getArtifactManager().root();
+                assertEquals("first", readArtifact(artifacts, "first.txt"));
+                assertEquals("second", readArtifact(artifacts, second));
+
+                workspace.child("first.txt").write("updated", "UTF-8");
+                new ArtifactArchiver("first.txt").perform(build, workspace, launcher, listener);
+                return true;
+            }
+        });
+        FreeStyleBuild build = j.buildAndAssertSuccess(project);
+        assertEquals(Set.of("first.txt", second),
+                build.getArtifacts().stream().map(a -> a.relativePath).collect(Collectors.toSet()));
+        assertEquals("updated", readArtifact(build.getArtifactManager().root(), "first.txt"));
+        assertEquals("second", readArtifact(build.getArtifactManager().root(), second));
+        try (ZipFile zip = new ZipFile(new File(build.getRootDir(), "archive.zip"))) {
+            assertEquals(1, zip.stream().filter(entry -> entry.getName().equals("first.txt")).count());
+        }
+        String[] stagingFiles = build.getRootDir().list((dir, name) -> name.endsWith(".writing.zip"));
+        assertEquals(0, stagingFiles.length);
+    }
+
+    @Test @Issue("JENKINS-47748")
+    public void archiveParallelBatches() throws Exception {
+        FreeStyleProject project = j.createFreeStyleProject();
+        project.getBuildersList().add(new TestBuilder() {
+            @Override public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener)
+                    throws IOException, InterruptedException {
+                FilePath workspace = build.getWorkspace();
+                workspace.child("first.txt").write("first", "UTF-8");
+                workspace.child("second.txt").write("second", "UTF-8");
+                ArtifactManager manager = build.pickArtifactManager();
+                ExecutorService executor = Executors.newFixedThreadPool(2);
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch start = new CountDownLatch(1);
+                try {
+                    Future<Void> first = executor.submit(() -> {
+                        ready.countDown();
+                        start.await();
+                        manager.archive(workspace, launcher, listener, Map.of("first.txt", "first.txt"));
+                        return null;
+                    });
+                    Future<Void> second = executor.submit(() -> {
+                        ready.countDown();
+                        start.await();
+                        manager.archive(workspace, launcher, listener, Map.of("second.txt", "second.txt"));
+                        return null;
+                    });
+                    assertTrue(ready.await(10, TimeUnit.SECONDS));
+                    start.countDown();
+                    first.get(30, TimeUnit.SECONDS);
+                    second.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException | TimeoutException x) {
+                    throw new IOException(x);
+                } finally {
+                    executor.shutdownNow();
+                }
+                return true;
+            }
+        });
+        FreeStyleBuild build = j.buildAndAssertSuccess(project);
+        assertEquals(Set.of("first.txt", "second.txt"),
+                build.getArtifacts().stream().map(a -> a.relativePath).collect(Collectors.toSet()));
+        assertEquals("first", readArtifact(build.getArtifactManager().root(), "first.txt"));
+        assertEquals("second", readArtifact(build.getArtifactManager().root(), "second.txt"));
+    }
+
+    private static String readArtifact(VirtualFile root, String name) throws IOException {
+        try (InputStream in = root.child(name).open()) {
+            return IOUtils.toString(in, StandardCharsets.UTF_8);
+        }
     }
 
     @Test @Issue("JENKINS-48493")
