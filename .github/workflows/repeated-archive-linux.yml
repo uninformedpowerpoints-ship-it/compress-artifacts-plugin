@@ -1,0 +1,53 @@
+name: Verify repeated artifact archiving
+
+on:
+  push:
+    branches: [codex/pipeline-regression-50]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.repository == 'uninformedpowerpoints-ship-it/compress-artifacts-plugin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out the proposed fix without the extra test dependencies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 68e77bd258551d5ec83508d4a9bb20b12048a9ae
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out the independent Pipeline and Docker tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: checks
+          persist-credentials: false
+
+      - name: Select the runner's JDK 21 and check Docker
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          docker version
+
+      - name: Verify the proposed plugin with the original POM
+        working-directory: candidate
+        run: |
+          git rev-parse HEAD
+          mvn -B -ntp -V verify
+
+      - name: Exercise the Declarative and parallel Pipelines
+        if: ${{ !cancelled() }}
+        working-directory: checks
+        run: |
+          git diff --exit-code --no-index ../candidate/src/main src/main
+          mvn -B -ntp -V -Dtest=RepeatedPipelineArchiveTest test
+
+      - name: Require a Docker agent for the archive and delete smoke test
+        if: ${{ !cancelled() }}
+        working-directory: checks
+        run: |
+          mvn -B -ntp -V -Dtest=DockerArchiveTest -DrequireDockerAgent=true test
+          grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.DockerArchiveTest.xml
