@@ -37,6 +37,7 @@ import jenkins.util.VirtualFile;
 final class CompressingArtifactManager extends ArtifactManager {
 
     private transient Run<?,?> build;
+    private transient ZipStorage.ArchiveAccess archiveAccess;
 
     CompressingArtifactManager(Run<?,?> build) {
         onLoad(build);
@@ -44,10 +45,11 @@ final class CompressingArtifactManager extends ArtifactManager {
 
     @Override public void onLoad(Run<?,?> build) {
         this.build = build;
+        archiveAccess = new ZipStorage.ArchiveAccess();
     }
 
     @Override public synchronized void archive(FilePath workspace, Launcher launcher, BuildListener listener, Map<String,String> artifacts) throws IOException, InterruptedException {
-        ZipStorage.archive(archive(), workspace, launcher, listener, artifacts);
+        ZipStorage.archive(archive(), archiveAccess, workspace, launcher, listener, artifacts);
     }
 
     @Override public synchronized boolean delete() throws IOException, InterruptedException {
@@ -55,7 +57,7 @@ final class CompressingArtifactManager extends ArtifactManager {
     }
 
     @Override public VirtualFile root() {
-        return ZipStorage.root(archive());
+        return ZipStorage.root(archive(), archiveAccess);
     }
 
 

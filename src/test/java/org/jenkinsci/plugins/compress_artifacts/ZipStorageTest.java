@@ -43,8 +43,15 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import jenkins.util.VirtualFile;
@@ -63,13 +70,15 @@ public class ZipStorageTest {
 
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
     private File archive;
+    private ZipStorage.ArchiveAccess archiveAccess;
     private File content;
     private VirtualFile zs;
     private VirtualFile canonical;
 
     @Before public void samples() throws Exception {
         archive = new File(tmp.getRoot(), "archive.zip");
-        zs = ZipStorage.root(archive);
+        archiveAccess = new ZipStorage.ArchiveAccess();
+        zs = ZipStorage.root(archive, archiveAccess);
         content = tmp.newFolder();
         canonical = VirtualFile.forFile(content);
     }
@@ -82,6 +91,72 @@ public class ZipStorageTest {
         assertArrayEquals(previous, Files.readAllBytes(archive.toPath()));
         String[] stagingFiles = archive.getParentFile().list((dir, name) -> name.endsWith(".writing.zip"));
         assertEquals(0, stagingFiles.length);
+    }
+
+    @Test public void updatingWaitsForOpenArtifactReader() throws Exception {
+        byte[] previous = new byte[256 * 1024];
+        new Random(12345).nextBytes(previous);
+        byte[] replacement = "replacement".getBytes(StandardCharsets.UTF_8);
+        File file = new File(content, "file.bin");
+        Files.write(file.toPath(), previous);
+        archive(Collections.singletonMap("file.bin", "file.bin"));
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (InputStream reader = zs.child("file.bin").open()) {
+            assertArrayEquals(Arrays.copyOfRange(previous, 0, 4096), reader.readNBytes(4096));
+            Files.write(file.toPath(), replacement);
+            Files.writeString(content.toPath().resolve("other.txt"), "new artifact", StandardCharsets.UTF_8);
+            CountDownLatch started = new CountDownLatch(1);
+            Future<Void> update = executor.submit(() -> {
+                started.countDown();
+                archive(Map.of("file.bin", "file.bin", "other.txt", "other.txt"));
+                return null;
+            });
+
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> update.get(1, TimeUnit.SECONDS));
+            assertArrayEquals(Arrays.copyOfRange(previous, 4096, previous.length), reader.readAllBytes());
+            reader.close(); // Releases publication before waiting for the other thread.
+            update.get(30, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        try (InputStream current = zs.child("file.bin").open()) {
+            assertArrayEquals(replacement, current.readAllBytes());
+        }
+        assertEquals("new artifact", read(zs.child("other.txt")));
+        assertEquals(0, tmp.getRoot().list((dir, name) -> name.endsWith(".writing.zip")).length);
+    }
+
+    @Test public void interruptedReplacementKeepsPreviousArchive() throws Exception {
+        Files.writeString(content.toPath().resolve("first.txt"), "first", StandardCharsets.UTF_8);
+        archive(Collections.singletonMap("first.txt", "first.txt"));
+        byte[] previous = Files.readAllBytes(archive.toPath());
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (InputStream reader = zs.child("first.txt").open()) {
+            Files.writeString(content.toPath().resolve("new.txt"), "new", StandardCharsets.UTF_8);
+            CountDownLatch started = new CountDownLatch(1);
+            Future<Void> update = executor.submit(() -> {
+                started.countDown();
+                archive(Collections.singletonMap("new.txt", "new.txt"));
+                return null;
+            });
+
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> update.get(1, TimeUnit.SECONDS));
+            assertTrue(update.cancel(true));
+            executor.shutdown();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+            assertEquals("first", new String(reader.readAllBytes(), StandardCharsets.UTF_8));
+            assertArrayEquals(previous, Files.readAllBytes(archive.toPath()));
+            assertFalse(zs.child("new.txt").exists());
+            assertEquals(0, tmp.getRoot().list((dir, name) -> name.endsWith(".writing.zip")).length);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test public void basics() throws Exception {
@@ -360,6 +435,6 @@ public class ZipStorageTest {
 
     private void archive(Map<String, String> artifacts) throws Exception {
         BuildListener l = new StreamBuildListener(System.out, Charset.defaultCharset());
-        ZipStorage.archive(archive, new FilePath(content), new Launcher.LocalLauncher(l), l, artifacts);
+        ZipStorage.archive(archive, archiveAccess, new FilePath(content), new Launcher.LocalLauncher(l), l, artifacts);
     }
 }

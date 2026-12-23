@@ -26,6 +26,7 @@ package org.jenkinsci.plugins.compress_artifacts;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.endsWith;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import hudson.EnvVars;
@@ -172,6 +173,52 @@ public class CompressArtifactsTest {
                     start.countDown();
                     first.get(30, TimeUnit.SECONDS);
                     second.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException | TimeoutException x) {
+                    throw new IOException(x);
+                } finally {
+                    executor.shutdownNow();
+                }
+                return true;
+            }
+        });
+        FreeStyleBuild build = j.buildAndAssertSuccess(project);
+        assertEquals(Set.of("first.txt", "second.txt"),
+                build.getArtifacts().stream().map(a -> a.relativePath).collect(Collectors.toSet()));
+        assertEquals("first", readArtifact(build.getArtifactManager().root(), "first.txt"));
+        assertEquals("second", readArtifact(build.getArtifactManager().root(), "second.txt"));
+    }
+
+    @Test @Issue("JENKINS-47748")
+    public void archiveWaitsForReadersFromDifferentRoots() throws Exception {
+        FreeStyleProject project = j.createFreeStyleProject();
+        project.getBuildersList().add(new TestBuilder() {
+            @Override public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener)
+                    throws IOException, InterruptedException {
+                FilePath workspace = build.getWorkspace();
+                workspace.child("first.txt").write("first", "UTF-8");
+                ArtifactManager manager = build.pickArtifactManager();
+                manager.archive(workspace, launcher, listener, Map.of("first.txt", "first.txt"));
+                workspace.child("second.txt").write("second", "UTF-8");
+                ExecutorService executor = Executors.newSingleThreadExecutor();
+                try {
+                    Future<Void> update;
+                    try (InputStream secondReader = manager.root().child("first.txt").open()) {
+                        try (InputStream firstReader = manager.root().child("first.txt").open()) {
+                            CountDownLatch started = new CountDownLatch(1);
+                            update = executor.submit(() -> {
+                                started.countDown();
+                                manager.archive(workspace, launcher, listener, Map.of("second.txt", "second.txt"));
+                                return null;
+                            });
+                            assertTrue(started.await(10, TimeUnit.SECONDS));
+                            assertThrows(TimeoutException.class, () -> update.get(1, TimeUnit.SECONDS));
+                            assertEquals("first", IOUtils.toString(firstReader, StandardCharsets.UTF_8));
+                        }
+                        // Closing the first reader cannot permit publication while a second is open.
+                        assertThrows(TimeoutException.class, () -> update.get(1, TimeUnit.SECONDS));
+                        assertEquals("first", IOUtils.toString(secondReader, StandardCharsets.UTF_8));
+                    }
+                    update.get(30, TimeUnit.SECONDS);
                 } catch (ExecutionException | TimeoutException x) {
                     throw new IOException(x);
                 } finally {
