@@ -29,10 +29,14 @@ import hudson.Launcher;
 import hudson.model.BuildListener;
 import hudson.model.StreamBuildListener;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -70,15 +74,13 @@ public class ZipStorageTest {
 
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
     private File archive;
-    private ZipStorage.ArchiveAccess archiveAccess;
     private File content;
     private VirtualFile zs;
     private VirtualFile canonical;
 
     @Before public void samples() throws Exception {
         archive = new File(tmp.getRoot(), "archive.zip");
-        archiveAccess = new ZipStorage.ArchiveAccess();
-        zs = ZipStorage.root(archive, archiveAccess);
+        zs = ZipStorage.root(archive);
         content = tmp.newFolder();
         canonical = VirtualFile.forFile(content);
     }
@@ -93,7 +95,17 @@ public class ZipStorageTest {
         assertEquals(0, stagingFiles.length);
     }
 
-    @Test public void updatingWaitsForOpenArtifactReader() throws Exception {
+    private static VirtualFile roundTrip(VirtualFile artifact) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(artifact);
+        }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            return (VirtualFile) in.readObject();
+        }
+    }
+
+    @Test public void updatingWaitsForRestoredArtifactReader() throws Exception {
         byte[] previous = new byte[256 * 1024];
         new Random(12345).nextBytes(previous);
         byte[] replacement = "replacement".getBytes(StandardCharsets.UTF_8);
@@ -102,7 +114,8 @@ public class ZipStorageTest {
         archive(Collections.singletonMap("file.bin", "file.bin"));
 
         ExecutorService executor = Executors.newSingleThreadExecutor();
-        try (InputStream reader = zs.child("file.bin").open()) {
+        VirtualFile restored = roundTrip(zs.child("file.bin"));
+        try (InputStream reader = restored.open()) {
             assertArrayEquals(Arrays.copyOfRange(previous, 0, 4096), reader.readNBytes(4096));
             Files.write(file.toPath(), replacement);
             Files.writeString(content.toPath().resolve("other.txt"), "new artifact", StandardCharsets.UTF_8);
@@ -123,7 +136,7 @@ public class ZipStorageTest {
             assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
 
-        try (InputStream current = zs.child("file.bin").open()) {
+        try (InputStream current = restored.open()) {
             assertArrayEquals(replacement, current.readAllBytes());
         }
         assertEquals("new artifact", read(zs.child("other.txt")));
@@ -435,6 +448,6 @@ public class ZipStorageTest {
 
     private void archive(Map<String, String> artifacts) throws Exception {
         BuildListener l = new StreamBuildListener(System.out, Charset.defaultCharset());
-        ZipStorage.archive(archive, archiveAccess, new FilePath(content), new Launcher.LocalLauncher(l), l, artifacts);
+        ZipStorage.archive(archive, new FilePath(content), new Launcher.LocalLauncher(l), l, artifacts);
     }
 }

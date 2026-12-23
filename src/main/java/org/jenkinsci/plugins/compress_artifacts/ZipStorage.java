@@ -24,6 +24,7 @@
 
 package org.jenkinsci.plugins.compress_artifacts;
 
+import com.google.common.collect.MapMaker;
 import hudson.FilePath;
 import hudson.Launcher;
 import hudson.model.BuildListener;
@@ -47,6 +48,7 @@ import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.zip.ZipEntry;
@@ -61,6 +63,21 @@ import org.springframework.web.util.UriUtils;
 
 final class ZipStorage extends VirtualFile {
 
+    // Preserve the serial form of artifact references created before reader coordination.
+    private static final long serialVersionUID = 8150461106133014813L;
+
+    // Restored VirtualFiles and fresh manager roots must coordinate on the same ZIP.
+    // Weak values let the controller reclaim idle entries once readers and writers finish.
+    private static final ConcurrentMap<Path, ArchiveAccess> ACCESS = new MapMaker().weakValues().makeMap();
+
+    private static ArchiveAccess accessFor(File archive) {
+        return ACCESS.computeIfAbsent(archive.toPath().toAbsolutePath().normalize(), path -> new ArchiveAccess());
+    }
+
+    private ArchiveReader openArchive() throws IOException {
+        return accessFor(archive).open(archive);
+    }
+
     // ZipFile reads entry names as UTF-8 even when the agent uses a legacy code page.
     private static final class Utf8ZipFactory extends ArchiverFactory {
         private static final long serialVersionUID = 1L;
@@ -71,12 +88,13 @@ final class ZipStorage extends VirtualFile {
         }
     }
 
-    static VirtualFile root(File archive, ArchiveAccess access) {
-        return new ZipStorage(archive, access, "");
+    static VirtualFile root(File archive) {
+        return new ZipStorage(archive, "");
     }
 
     // The artifact manager serializes calls for a single build.
-    static void archive(File archive, ArchiveAccess access, FilePath workspace, Launcher launcher, BuildListener listener, Map<String,String> artifacts) throws IOException, InterruptedException {
+    static void archive(File archive, FilePath workspace, Launcher launcher, BuildListener listener, Map<String,String> artifacts) throws IOException, InterruptedException {
+        ArchiveAccess access = accessFor(archive);
         Path destination = archive.toPath().toAbsolutePath();
         Path incoming = Files.createTempFile(destination.getParent(), "archive-", ".writing.zip");
         try {
@@ -119,7 +137,7 @@ final class ZipStorage extends VirtualFile {
 
     // Windows cannot atomically replace a ZIP while a reader still holds it open.
     // Wait only for publication, so compression and merging can run alongside downloads.
-    static final class ArchiveAccess {
+    private static final class ArchiveAccess {
         private int readers;
 
         synchronized ArchiveReader open(File archive) throws IOException {
@@ -165,12 +183,10 @@ final class ZipStorage extends VirtualFile {
     }
 
     private final File archive;
-    private final ArchiveAccess access;
     private final String path;
 
-    private ZipStorage(File archive, ArchiveAccess access, String path) {
+    private ZipStorage(File archive, String path) {
         this.archive = archive;
-        this.access = access;
         this.path = path;
     }
     
@@ -193,17 +209,17 @@ final class ZipStorage extends VirtualFile {
         if (length == 0) return null; // Root has no parent
 
         int last = path.lastIndexOf('/');
-        if (last < 0) return root(archive, access); // Top level file
+        if (last < 0) return root(archive); // Top level file
 
         if (last + 1 != length) {
-            return new ZipStorage(archive, access, path.substring(0, last + 1));
+            return new ZipStorage(archive, path.substring(0, last + 1));
         }
 
         // trailing '/' found
         last = path.lastIndexOf('/', last - 1);
-        if (last == -1) return root(archive, access); // Top level dir
+        if (last == -1) return root(archive); // Top level dir
 
-        return new ZipStorage(archive, access, path.substring(0, last + 1));
+        return new ZipStorage(archive, path.substring(0, last + 1));
     }
 
     private boolean looksLikeDir() {
@@ -214,7 +230,7 @@ final class ZipStorage extends VirtualFile {
         if (!looksLikeDir() || !archive.exists()) {
             return false;
         }
-        try (ArchiveReader reader = access.open(archive)) {
+        try (ArchiveReader reader = openArchive()) {
             ZipFile zf = reader.zip;
             Enumeration<? extends ZipEntry> entries = zf.entries();
             while (entries.hasMoreElements()) {
@@ -232,7 +248,7 @@ final class ZipStorage extends VirtualFile {
         if (looksLikeDir() || !archive.exists()) {
             return false;
         }
-        try (ArchiveReader reader = access.open(archive)) {
+        try (ArchiveReader reader = openArchive()) {
             ZipFile zf = reader.zip;
             return zf.getEntry(path) != null;
         }
@@ -241,7 +257,7 @@ final class ZipStorage extends VirtualFile {
     @Override public boolean exists() throws IOException {
         if (!archive.exists()) return false;
 
-        try (ArchiveReader reader = access.open(archive)) {
+        try (ArchiveReader reader = openArchive()) {
             ZipFile zf = reader.zip;
             Enumeration<? extends ZipEntry> entries = zf.entries();
             while (entries.hasMoreElements()) {
@@ -259,7 +275,7 @@ final class ZipStorage extends VirtualFile {
         if (!looksLikeDir() || !archive.exists()) {
             return new VirtualFile[0];
         }
-        try (ArchiveReader reader = access.open(archive)) {
+        try (ArchiveReader reader = openArchive()) {
             ZipFile zf = reader.zip;
             Set<VirtualFile> files = new HashSet<VirtualFile>();
             Enumeration<? extends ZipEntry> entries = zf.entries();
@@ -268,7 +284,7 @@ final class ZipStorage extends VirtualFile {
                 String p = entry.getName();
                 if (p.startsWith(path)) {
                     String pth = path + p.substring(path.length()).replaceFirst("/.+", "/");
-                    files.add(new ZipStorage(archive, access, pth));
+                    files.add(new ZipStorage(archive, pth));
                 }
             }
             return files.toArray(new VirtualFile[files.size()]);
@@ -277,20 +293,20 @@ final class ZipStorage extends VirtualFile {
     
     @Override public VirtualFile child(String name) {
         // TODO this is ugly; would be better to not require / on path
-        ZipStorage f = new ZipStorage(archive, access, path + name + '/');
+        ZipStorage f = new ZipStorage(archive, path + name + '/');
         try {
             if (f.isDirectory()) {
                 return f;
             }
         } catch (IOException x) {
         }
-        return new ZipStorage(archive, access, path + name);
+        return new ZipStorage(archive, path + name);
     }
     
     @Override public long length() throws IOException {
         if (!archive.exists()) return 0;
 
-        try (ArchiveReader reader = access.open(archive)) {
+        try (ArchiveReader reader = openArchive()) {
             ZipFile zf = reader.zip;
             ZipEntry entry = zf.getEntry(path);
             return entry != null ? entry.getSize() : 0;
@@ -300,7 +316,7 @@ final class ZipStorage extends VirtualFile {
     @Override public long lastModified() throws IOException {
         if (!archive.exists()) return 0;
 
-        try (ArchiveReader reader = access.open(archive)) {
+        try (ArchiveReader reader = openArchive()) {
             ZipFile zf = reader.zip;
             ZipEntry entry = zf.getEntry(path);
             return entry != null ? entry.getTime() : 0;
@@ -318,7 +334,7 @@ final class ZipStorage extends VirtualFile {
             // That is what java.io.FileInputStream.open throws
             throw new FileNotFoundException(this + " (Is a directory)");
         }
-        ArchiveReader reader = access.open(archive);
+        ArchiveReader reader = openArchive();
         try {
             ZipEntry entry = reader.zip.getEntry(path);
             if (entry == null) {
