@@ -57,6 +57,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
+import java.util.zip.ZipOutputStream;
 
 import jenkins.util.VirtualFile;
 
@@ -93,6 +96,35 @@ public class ZipStorageTest {
         assertArrayEquals(previous, Files.readAllBytes(archive.toPath()));
         String[] stagingFiles = archive.getParentFile().list((dir, name) -> name.endsWith(".writing.zip"));
         assertEquals(0, stagingFiles.length);
+    }
+
+    private void writeLegacyArchive(String... names) throws IOException {
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(archive.toPath()), Charset.forName("windows-1252"))) {
+            for (String name : names) {
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write(name.getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+    }
+
+    @Test public void updateDoesNotCorruptLegacyEntryNames() throws Exception {
+        writeLegacyArchive("r\u00e4.txt", "r\u00f6.txt");
+        byte[] original = Files.readAllBytes(archive.toPath());
+        Files.writeString(content.toPath().resolve("new.txt"), "new");
+
+        ZipException failure = assertThrows(ZipException.class, () -> archive(Collections.singletonMap("new.txt", "new.txt")));
+        assertTrue(failure.getMessage().contains("UTF-8"));
+        assertArrayEquals(original, Files.readAllBytes(archive.toPath()));
+        assertEquals(0, tmp.getRoot().list((dir, name) -> name.endsWith(".writing.zip")).length);
+    }
+
+    @Test public void updateAcceptsAsciiNamesWithoutUtf8Flag() throws Exception {
+        writeLegacyArchive("old.txt");
+        Files.writeString(content.toPath().resolve("new.txt"), "new");
+        archive(Collections.singletonMap("new.txt", "new.txt"));
+        assertEquals("old.txt", read(zs.child("old.txt")));
+        assertEquals("new", read(zs.child("new.txt")));
     }
 
     private static VirtualFile roundTrip(VirtualFile artifact) throws Exception {

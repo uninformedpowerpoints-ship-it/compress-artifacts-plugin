@@ -16,7 +16,7 @@ jobs:
       - name: Check out the proposed fix without the extra test dependencies
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 68e77bd258551d5ec83508d4a9bb20b12048a9ae
+          ref: 52e66df4397adbbeb682b6166605ac25864c9d7b
           path: candidate
           persist-credentials: false
 
