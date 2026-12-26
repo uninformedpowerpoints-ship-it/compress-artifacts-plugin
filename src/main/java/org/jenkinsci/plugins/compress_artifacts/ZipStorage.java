@@ -44,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Map;
@@ -52,12 +53,14 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
 import javax.annotation.Nonnull;
 
 import jenkins.util.VirtualFile;
 
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.springframework.web.util.UriUtils;
 
@@ -126,6 +129,14 @@ final class ZipStorage extends VirtualFile {
              org.apache.commons.compress.archivers.zip.ZipFile newZip =
                      org.apache.commons.compress.archivers.zip.ZipFile.builder().setPath(incoming).get();
              ZipArchiveOutputStream output = new ZipArchiveOutputStream(merged)) {
+            // Raw copy still re-encodes names. Distinct legacy names can decode to the same string.
+            Enumeration<ZipArchiveEntry> entries = oldZip.getEntries();
+            while (entries.hasMoreElements()) {
+                ZipArchiveEntry entry = entries.nextElement();
+                if (!Arrays.equals(entry.getRawName(), entry.getName().getBytes(StandardCharsets.UTF_8))) {
+                    throw new ZipException("Cannot safely preserve an existing artifact ZIP entry name in UTF-8");
+                }
+            }
             oldZip.copyRawEntries(output, entry -> newZip.getEntry(entry.getName()) == null);
             newZip.copyRawEntries(output, entry -> true);
         }
