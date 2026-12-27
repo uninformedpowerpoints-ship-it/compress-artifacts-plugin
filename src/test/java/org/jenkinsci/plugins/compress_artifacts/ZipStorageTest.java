@@ -127,6 +127,38 @@ public class ZipStorageTest {
         assertEquals("new", read(zs.child("new.txt")));
     }
 
+    @Test public void updateCannotTurnAFileIntoADirectory() throws Exception {
+        assertPathConflict("dist/out", "dist/out/a/report.txt");
+    }
+
+    @Test public void updateCannotHideAFileBehindADirectory() throws Exception {
+        assertPathConflict("dist/out/a/report.txt", "dist/out");
+    }
+
+    private void assertPathConflict(String first, String second) throws Exception {
+        Files.writeString(content.toPath().resolve("old.txt"), "old");
+        Files.writeString(content.toPath().resolve("new.txt"), "new");
+        archive(Map.of(first, "old.txt"));
+        byte[] original = Files.readAllBytes(archive.toPath());
+
+        ZipException failure = assertThrows(ZipException.class, () -> archive(Map.of(second, "new.txt")));
+        assertTrue(failure.getMessage().contains("dist/out"));
+        assertArrayEquals(original, Files.readAllBytes(archive.toPath()));
+        assertEquals("old", read(zs.child(first)));
+        assertEquals(0, tmp.getRoot().list((dir, name) -> name.endsWith(".writing.zip")).length);
+    }
+
+    @Test public void updateAllowsSimilarNamesAndExactReplacements() throws Exception {
+        Files.writeString(content.toPath().resolve("old.txt"), "old");
+        Files.writeString(content.toPath().resolve("new.txt"), "new");
+        archive(Map.of("dist/out", "old.txt", "dist/output/a.txt", "old.txt"));
+        archive(Map.of("dist/out", "new.txt", "dist/output/b.txt", "new.txt"));
+
+        assertEquals("new", read(zs.child("dist/out")));
+        assertEquals("old", read(zs.child("dist/output/a.txt")));
+        assertEquals("new", read(zs.child("dist/output/b.txt")));
+    }
+
     private static VirtualFile roundTrip(VirtualFile artifact) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
