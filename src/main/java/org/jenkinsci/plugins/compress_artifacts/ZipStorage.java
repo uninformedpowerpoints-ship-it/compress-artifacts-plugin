@@ -136,9 +136,24 @@ final class ZipStorage extends VirtualFile {
                 if (!Arrays.equals(entry.getRawName(), entry.getName().getBytes(StandardCharsets.UTF_8))) {
                     throw new ZipException("Cannot safely preserve an existing artifact ZIP entry name in UTF-8");
                 }
+                checkParents(entry.getName(), newZip);
+            }
+            entries = newZip.getEntries();
+            while (entries.hasMoreElements()) {
+                checkParents(entries.nextElement().getName(), oldZip);
             }
             oldZip.copyRawEntries(output, entry -> newZip.getEntry(entry.getName()) == null);
             newZip.copyRawEntries(output, entry -> true);
+        }
+    }
+
+    // child() prefers directories. A file at a directory path would disappear from downloads.
+    private static void checkParents(String name, org.apache.commons.compress.archivers.zip.ZipFile other) throws ZipException {
+        for (int slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1)) {
+            String parent = name.substring(0, slash);
+            if (other.getEntry(parent) != null) {
+                throw new ZipException("Cannot archive '" + parent + "' as both a file and a directory");
+            }
         }
     }
 
