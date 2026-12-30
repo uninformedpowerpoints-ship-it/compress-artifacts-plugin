@@ -1,0 +1,28 @@
+# ZIP64 checks for repeated artifact archiving
+
+These tests exercise the [candidate for issue #50](https://github.com/uninformedpowerpoints-ship-it/compress-artifacts-plugin/commit/097634919f47394b51179e66c66c5f3f807cef83) on the fork's test branch. They cover two independent reasons a ZIP might require ZIP64. Both use local workspaces and the plugin's real archive update method.
+
+## Many small entries
+
+```sh
+mvn -B -ntp -Dtest=Zip64EntryCountTest test
+```
+
+The test seeds an ordinary ZIP with 65,534 entries. It appends two artifacts, opens the 65,536-entry result with the JDK reader, then asks the plugin to replace one artifact and add another. It verifies the final count, all 65,537 payloads and cleanup of staging files. Seeding the first ZIP directly avoids creating 65,534 files on disk.
+
+The fork's Linux workflow runs this check alongside the Pipeline and Docker tests.
+
+## A compressed entry larger than 4 GiB
+
+This optional test needs more than 20 GiB of free temporary space. It writes several GiB of deterministic data and can take several minutes. The fork workflow leaves it off.
+
+Run the following in a new PowerShell session from the test branch.
+
+```powershell
+$env:CRAZY_BIG = 'OK'
+mvn -B -ntp -Dtest=CompressedZip64UpdateTest test
+```
+
+Check that the test ran once with zero skips. It verifies the compressed size, CRC, timestamp and hashes of both compressed and extracted data after appending another artifact beyond the 4 GiB offset. It then replaces the large file with a small one, checks both files through Jenkins and verifies that no staging ZIP remains.
+
+Codex assisted with these tests and their verification.
