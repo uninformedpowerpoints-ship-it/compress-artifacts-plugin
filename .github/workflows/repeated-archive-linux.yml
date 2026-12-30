@@ -45,11 +45,12 @@ jobs:
           git diff --exit-code --no-index ../candidate/src/main src/main
           mvn -B -ntp -V -Dtest=RepeatedPipelineArchiveTest test
 
-      - name: Cross the ZIP64 entry count and reopen the archive
+      - name: Verify ZIP64 contents and Jenkins downloads
         working-directory: checks
         run: |
-          mvn -B -ntp -V -Dtest=Zip64EntryCountTest test
+          mvn -B -ntp -V -Dtest=Zip64EntryCountTest,Zip64HttpDownloadTest test
           grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.Zip64EntryCountTest.xml
+          grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.Zip64HttpDownloadTest.xml
 
       - name: Require a Docker agent for the archive and delete smoke test
         if: ${{ !cancelled() }}

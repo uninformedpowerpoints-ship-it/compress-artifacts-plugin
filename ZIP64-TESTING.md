@@ -1,16 +1,18 @@
 # ZIP64 checks for repeated artifact archiving
 
-These tests exercise the [candidate for issue #50](https://github.com/uninformedpowerpoints-ship-it/compress-artifacts-plugin/commit/097634919f47394b51179e66c66c5f3f807cef83) on the fork's test branch. They cover two independent reasons a ZIP might require ZIP64. Both use local workspaces and the plugin's real archive update method.
+These tests exercise the [candidate for issue #50](https://github.com/uninformedpowerpoints-ship-it/compress-artifacts-plugin/commit/097634919f47394b51179e66c66c5f3f807cef83) on the fork's test branch. They cover two independent reasons a ZIP might require ZIP64. They use local workspaces and the plugin's real archive update method.
 
 ## Many small entries
 
 ```sh
-mvn -B -ntp -Dtest=Zip64EntryCountTest test
+mvn -B -ntp -Dtest=Zip64EntryCountTest,Zip64HttpDownloadTest test
 ```
 
-The test seeds an ordinary ZIP with 65,534 entries. It appends two artifacts, opens the 65,536-entry result with the JDK reader, then asks the plugin to replace one artifact and add another. It verifies the final count, all 65,537 payloads and cleanup of staging files. Seeding the first ZIP directly avoids creating 65,534 files on disk.
+`Zip64EntryCountTest` seeds an ordinary ZIP with 65,534 entries. It appends two artifacts, opens the 65,536-entry result with the JDK reader, then asks the plugin to replace one artifact and add another. It verifies the final count, all 65,537 payloads and cleanup of staging files. Seeding the first ZIP directly avoids creating 65,534 files on disk.
 
-The fork's Linux workflow runs this check alongside the Pipeline and Docker tests.
+`Zip64HttpDownloadTest` starts Jenkins with the same seed ZIP. Two real archive steps save a file, replace it and add another. The test removes `résumé.txt` from the workspace between steps to verify that Jenkins still serves its original bytes. It checks all 65,537 names through the artifact manager and compares five HTTP downloads byte for byte. A successful build alone cannot detect missing downloads.
+
+The fork's Linux workflow requires both tests to pass without skips alongside the Pipeline and Docker tests.
 
 ## A compressed entry larger than 4 GiB
 

@@ -7,6 +7,7 @@ import hudson.model.BuildListener;
 import hudson.model.StreamBuildListener;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -28,7 +29,7 @@ public class Zip64EntryCountTest {
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
 
     // Cross the 16-bit count without a multi-gigabyte workspace.
-    private static final int INITIAL_COUNT = 65534;
+    static final int INITIAL_COUNT = 65534;
 
     @Test public void appendAcrossEntryCountLimitThenUpdateAgain() throws Exception {
         File archive = new File(tmp.getRoot(), "archive.zip");
@@ -37,22 +38,7 @@ public class Zip64EntryCountTest {
         Launcher launcher = new Launcher.LocalLauncher(listener);
         FilePath workspace = new FilePath(work.toFile());
 
-        // Seed a small ordinary ZIP directly to avoid creating tens of thousands of files.
-        try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive.toPath())))) {
-            for (int i = 0; i < INITIAL_COUNT; i++) {
-                String name = "items/" + i;
-                byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
-                CRC32 crc = new CRC32();
-                crc.update(bytes);
-                ZipEntry entry = new ZipEntry(name);
-                entry.setMethod(ZipEntry.STORED);
-                entry.setSize(bytes.length);
-                entry.setCrc(crc.getValue());
-                out.putNextEntry(entry);
-                out.write(bytes);
-                out.closeEntry();
-            }
-        }
+        seed(archive);
 
         Files.writeString(work.resolve("a"), "first");
         Files.writeString(work.resolve("b"), "second");
@@ -78,6 +64,25 @@ public class Zip64EntryCountTest {
             assertContent(zip, "items/c", "third");
         }
         assertEquals(0, tmp.getRoot().list((dir, name) -> name.endsWith(".writing.zip")).length);
+    }
+
+    static void seed(File archive) throws IOException {
+        // Seed a small ordinary ZIP directly to avoid creating tens of thousands of files.
+        try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive.toPath())))) {
+            for (int i = 0; i < INITIAL_COUNT; i++) {
+                String name = "items/" + i;
+                byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
+                CRC32 crc = new CRC32();
+                crc.update(bytes);
+                ZipEntry entry = new ZipEntry(name);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(bytes.length);
+                entry.setCrc(crc.getValue());
+                out.putNextEntry(entry);
+                out.write(bytes);
+                out.closeEntry();
+            }
+        }
     }
 
     private static void assertContent(ZipFile zip, String name, String expected) throws Exception {
