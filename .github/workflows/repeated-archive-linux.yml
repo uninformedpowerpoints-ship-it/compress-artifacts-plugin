@@ -38,12 +38,14 @@ jobs:
           git rev-parse HEAD
           mvn -B -ntp -V verify
 
-      - name: Exercise the Declarative and parallel Pipelines
+      - name: Exercise Declarative, parallel and resumed Pipelines
         if: ${{ !cancelled() }}
         working-directory: checks
         run: |
           git diff --exit-code --no-index ../candidate/src/main src/main
-          mvn -B -ntp -V -Dtest=RepeatedPipelineArchiveTest test
+          mvn -B -ntp -V -Dtest=RepeatedPipelineArchiveTest,RestartedPipelineArchiveTest test
+          grep -E 'tests="2".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.RepeatedPipelineArchiveTest.xml
+          grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.RestartedPipelineArchiveTest.xml
 
       - name: Verify ZIP64 contents and Jenkins downloads
         working-directory: checks
