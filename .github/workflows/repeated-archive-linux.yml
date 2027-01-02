@@ -54,9 +54,10 @@ jobs:
           grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.Zip64EntryCountTest.xml
           grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.Zip64HttpDownloadTest.xml
 
-      - name: Require a Docker agent for the archive and delete smoke test
+      - name: Verify archive deletion and downloads after a Docker agent departs
         if: ${{ !cancelled() }}
         working-directory: checks
         run: |
-          mvn -B -ntp -V -Dtest=DockerArchiveTest -DrequireDockerAgent=true test
+          mvn -B -ntp -V -Dtest=DockerArchiveTest,DepartedAgentArchiveTest -DrequireDockerAgent=true test
           grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.DockerArchiveTest.xml
+          grep -E 'tests="1".*errors="0".*skipped="0".*failures="0"' target/surefire-reports/TEST-*.DepartedAgentArchiveTest.xml

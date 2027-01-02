@@ -30,10 +30,16 @@ public class RestartedPipelineArchiveTest {
     @Rule public JenkinsSessionRule sessions = new JenkinsSessionRule();
 
     @Test public void archiveAfterControllerRestart() throws Throwable {
-        String retained = "reports/r\u00e9sum\u00e9.txt";
+        sessions.then(j -> startAndPause(j, ""));
+        sessions.then(RestartedPipelineArchiveTest::resumeAndCheck);
+    }
+
+    private static final String RETAINED = "reports/r\u00e9sum\u00e9.txt";
+
+    static void startAndPause(JenkinsRule j, String firstNode) throws Exception {
         String pipeline = String.join("\n",
-                "node {",
-                "  writeFile file: '" + retained + "', text: 'keep me', encoding: 'UTF-8'",
+                "node('" + firstNode + "') {",
+                "  writeFile file: '" + RETAINED + "', text: 'keep me', encoding: 'UTF-8'",
                 "  writeFile file: 'version.txt', text: 'before', encoding: 'UTF-8'",
                 "  archiveArtifacts artifacts: '**/*.txt'",
                 "  deleteDir()",
@@ -44,40 +50,39 @@ public class RestartedPipelineArchiveTest {
                 "  writeFile file: 'added.txt', text: 'new', encoding: 'UTF-8'",
                 "  archiveArtifacts artifacts: '**/*.txt'",
                 "}");
-        sessions.then(j -> {
-            ArtifactManagerConfiguration.get().getArtifactManagerFactories().add(new CompressingArtifactManagerFactory());
-            WorkflowJob job = j.createProject(WorkflowJob.class, "resume");
-            job.setDefinition(new CpsFlowDefinition(pipeline, true));
-            WorkflowRun run = job.scheduleBuild2(0).waitForStart();
-            j.waitForMessage("Resume archiving?", run);
-            assertTrue(run.isBuilding());
-            assertNotNull(run.getAction(InputAction.class).getExecution("Continue"));
-            verifyFirstBatch(j, run, retained);
-        });
-        sessions.then(j -> {
-            WorkflowRun run = j.jenkins.getItemByFullName("resume", WorkflowJob.class).getBuildByNumber(1);
-            assertTrue(run.isBuilding());
-            verifyFirstBatch(j, run, retained);
-            run.getAction(InputAction.class).getExecution("Continue").proceed(null);
-            j.assertBuildStatusSuccess(j.waitForCompletion(run));
-            System.out.println("Resumed build result: " + run.getResult());
-
-            HttpResponse<byte[]> kept = download(j, run, retained);
-            HttpResponse<byte[]> replaced = download(j, run, "version.txt");
-            HttpResponse<byte[]> added = download(j, run, "added.txt");
-            assertContent(kept, "keep me");
-            assertContent(replaced, "after");
-            assertContent(added, "new");
-            assertEquals(Set.of(retained, "version.txt", "added.txt"),
-                    run.getArtifacts().stream().map(a -> a.relativePath).collect(Collectors.toSet()));
-            assertEquals(0, run.getRootDir().list((dir, name) -> name.endsWith(".writing.zip")).length);
-        });
+        ArtifactManagerConfiguration.get().getArtifactManagerFactories().add(new CompressingArtifactManagerFactory());
+        WorkflowJob job = j.createProject(WorkflowJob.class, "resume");
+        job.setDefinition(new CpsFlowDefinition(pipeline, true));
+        WorkflowRun run = job.scheduleBuild2(0).waitForStart();
+        j.waitForMessage("Resume archiving?", run);
+        assertTrue(run.isBuilding());
+        assertNotNull(run.getAction(InputAction.class).getExecution("Continue"));
+        verifyFirstBatch(j, run);
     }
 
-    private static void verifyFirstBatch(JenkinsRule j, WorkflowRun run, String retained) throws Exception {
+    static void resumeAndCheck(JenkinsRule j) throws Exception {
+        WorkflowRun run = j.jenkins.getItemByFullName("resume", WorkflowJob.class).getBuildByNumber(1);
+        assertTrue(run.isBuilding());
+        verifyFirstBatch(j, run);
+        run.getAction(InputAction.class).getExecution("Continue").proceed(null);
+        j.assertBuildStatusSuccess(j.waitForCompletion(run));
+        System.out.println("Resumed build result: " + run.getResult());
+
+        HttpResponse<byte[]> kept = download(j, run, RETAINED);
+        HttpResponse<byte[]> replaced = download(j, run, "version.txt");
+        HttpResponse<byte[]> added = download(j, run, "added.txt");
+        assertContent(kept, "keep me");
+        assertContent(replaced, "after");
+        assertContent(added, "new");
+        assertEquals(Set.of(RETAINED, "version.txt", "added.txt"),
+                run.getArtifacts().stream().map(a -> a.relativePath).collect(Collectors.toSet()));
+        assertEquals(0, run.getRootDir().list((dir, name) -> name.endsWith(".writing.zip")).length);
+    }
+
+    private static void verifyFirstBatch(JenkinsRule j, WorkflowRun run) throws Exception {
         assertTrue(run.getArtifactManager() instanceof CompressingArtifactManager);
         assertTrue(new File(run.getRootDir(), "archive.zip").isFile());
-        assertContent(download(j, run, retained), "keep me");
+        assertContent(download(j, run, RETAINED), "keep me");
         assertContent(download(j, run, "version.txt"), "before");
     }
 
